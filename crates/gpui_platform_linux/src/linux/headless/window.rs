@@ -205,4 +205,9 @@ impl PlatformWindow for HeadlessWindow {
     fn gpu_specs(&self) -> Option<GpuSpecs> {
         None
     }
+
+    #[cfg(target_os = "linux")]
+    fn dmabuf_capabilities(&self) -> Option<gpui::DmaBufCapabilities> {
+        None
+    }
 }

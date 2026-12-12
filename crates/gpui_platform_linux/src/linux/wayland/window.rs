@@ -2305,6 +2305,11 @@ impl PlatformWindow for WaylandWindow {
         self.borrow().renderer.as_ref()?.gpu_specs()
     }
 
+    #[cfg(target_os = "linux")]
+    fn dmabuf_capabilities(&self) -> Option<gpui::DmaBufCapabilities> {
+        self.borrow().renderer.as_ref()?.dmabuf_capabilities()
+    }
+
     fn play_system_bell(&self) {
         let state = self.borrow();
         let surface = if state.surface_state.toplevel().is_some() {

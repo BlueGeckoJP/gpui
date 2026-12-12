@@ -2018,6 +2018,16 @@ impl PlatformWindow for X11Window {
         self.0.state.borrow().renderer.as_ref()?.gpu_specs()
     }
 
+    #[cfg(target_os = "linux")]
+    fn dmabuf_capabilities(&self) -> Option<gpui::DmaBufCapabilities> {
+        self.0
+            .state
+            .borrow()
+            .renderer
+            .as_ref()?
+            .dmabuf_capabilities()
+    }
+
     fn play_system_bell(&self) {
         // Volume 0% means don't increase or decrease from system volume
         let _ = self.0.xcb.bell(0);

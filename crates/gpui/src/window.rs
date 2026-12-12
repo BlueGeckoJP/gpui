@@ -6121,6 +6121,25 @@ impl Window {
         });
     }
 
+    /// Paint a Linux DMA-BUF surface into the scene for the next frame at the current z-index.
+    ///
+    /// This method should only be called as part of the paint phase of element drawing.
+    #[cfg(target_os = "linux")]
+    pub fn paint_surface(&mut self, bounds: Bounds<Pixels>, surface: crate::DmaBufSurface) {
+        use crate::PaintSurface;
+
+        self.invalidator.debug_assert_paint();
+
+        let bounds = self.snap_bounds(bounds);
+        let content_mask = self.snapped_content_mask();
+        self.next_frame.scene.insert_primitive(PaintSurface {
+            order: 0,
+            bounds,
+            content_mask,
+            dmabuf: surface,
+        });
+    }
+
     /// Removes an image from the sprite atlas.
     pub fn drop_image(&mut self, data: Arc<RenderImage>) -> Result<()> {
         self.image_atlas_cache.request_drop(
@@ -8053,6 +8072,12 @@ impl Window {
     /// Currently returns None on Mac and Windows.
     pub fn gpu_specs(&self) -> Option<GpuSpecs> {
         self.platform_window.gpu_specs()
+    }
+
+    /// Returns the Linux DMA-BUF capabilities supported by this window's renderer, if any.
+    #[cfg(target_os = "linux")]
+    pub fn dmabuf_capabilities(&self) -> Option<crate::DmaBufCapabilities> {
+        self.platform_window.dmabuf_capabilities()
     }
 
     /// Perform titlebar double-click action.

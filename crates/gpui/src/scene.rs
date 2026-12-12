@@ -10,6 +10,16 @@ use crate::{
     bounds_tree::BoundsTree,
 };
 use smallvec::SmallVec;
+#[cfg(target_os = "linux")]
+use std::{
+    any::Any,
+    os::fd::{AsFd as _, BorrowedFd, OwnedFd},
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+};
 use std::{
     collections::VecDeque, fmt::Debug, iter::Peekable, ops::Range, rc::Rc, slice, time::Duration,
 };
@@ -1267,6 +1277,164 @@ impl From<PolychromeSprite> for Primitive {
     }
 }
 
+/// A DRM format fourcc and modifier pair supported for zero-copy DMA-BUF import.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct DmaBufFormat {
+    /// DRM fourcc code (for example `AR24` or `XR24`).
+    pub fourcc: u32,
+    /// DRM format modifier.
+    pub modifier: u64,
+}
+
+/// Capabilities of the renderer for importing Linux DMA-BUF surfaces.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DmaBufCapabilities {
+    /// Path to the DRM render node backing the active GPU adapter (e.g. `/dev/dri/renderD128`).
+    pub render_node: Option<PathBuf>,
+    /// Single-plane DMA-BUF formats and modifiers importable by the active GPU adapter.
+    pub formats: Vec<DmaBufFormat>,
+}
+
+/// Pixel layout of a single-plane Linux DMA-BUF surface.
+///
+/// Alpha-bearing formats (`Bgra8Unorm`, `Rgba8Unorm`) are sampled as straight
+/// (non-premultiplied) alpha.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DmaBufPixelFormat {
+    /// 8-bit BGRA (`DRM_FORMAT_ARGB8888`).
+    Bgra8Unorm,
+    /// 8-bit BGRX (`DRM_FORMAT_XRGB8888`, opaque).
+    Bgrx8Unorm,
+    /// 8-bit RGBA (`DRM_FORMAT_ABGR8888`).
+    Rgba8Unorm,
+    /// 8-bit RGBX (`DRM_FORMAT_XBGR8888`, opaque).
+    Rgbx8Unorm,
+}
+
+#[cfg(target_os = "linux")]
+impl DmaBufPixelFormat {
+    /// Returns `true` if the alpha channel should be ignored and treated as opaque (`1.0`).
+    pub fn is_opaque(self) -> bool {
+        matches!(self, Self::Bgrx8Unorm | Self::Rgbx8Unorm)
+    }
+}
+
+/// Layout metadata for a single-plane Linux DMA-BUF surface.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct DmaBufPlane {
+    /// Width of the surface in pixels.
+    pub width: u32,
+    /// Height of the surface in pixels.
+    pub height: u32,
+    /// Pixel format of the DMA-BUF.
+    pub format: DmaBufPixelFormat,
+    /// DRM format modifier of the DMA-BUF.
+    pub drm_modifier: u64,
+    /// Row stride in bytes.
+    pub stride: u64,
+    /// Byte offset of the plane within the DMA-BUF.
+    pub offset: u64,
+}
+
+#[cfg(target_os = "linux")]
+static NEXT_DMABUF_SURFACE_ID: AtomicU64 = AtomicU64::new(1);
+
+#[cfg(target_os = "linux")]
+#[derive(Debug)]
+struct DmaBufSurfaceInner {
+    id: u64,
+    fd: OwnedFd,
+    plane: DmaBufPlane,
+    import_failed: AtomicBool,
+    _owner: Option<Arc<dyn Any + Send + Sync>>,
+}
+
+/// A Linux single-plane DMA-BUF surface that can be painted directly by GPUI.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Debug)]
+pub struct DmaBufSurface(Arc<DmaBufSurfaceInner>);
+
+#[cfg(target_os = "linux")]
+impl PartialEq for DmaBufSurface {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.id == other.0.id
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Eq for DmaBufSurface {}
+
+#[cfg(target_os = "linux")]
+impl DmaBufSurface {
+    /// Wraps a DMA-BUF file descriptor and its layout metadata.
+    ///
+    /// Alpha-bearing pixel formats assume straight (non-premultiplied) alpha.
+    pub fn new(fd: OwnedFd, plane: DmaBufPlane, owner: Option<Arc<dyn Any + Send + Sync>>) -> Self {
+        let id = NEXT_DMABUF_SURFACE_ID.fetch_add(1, Ordering::Relaxed);
+        Self(Arc::new(DmaBufSurfaceInner {
+            id,
+            fd,
+            plane,
+            import_failed: AtomicBool::new(false),
+            _owner: owner,
+        }))
+    }
+
+    /// Unique identifier for this surface instance, used for renderer texture caching.
+    pub fn id(&self) -> u64 {
+        self.0.id
+    }
+
+    /// Returns `true` if the renderer failed to import this DMA-BUF surface.
+    pub fn import_failed(&self) -> bool {
+        self.0.import_failed.load(Ordering::Relaxed)
+    }
+
+    /// Marks this surface as having failed DMA-BUF import in the renderer.
+    pub fn mark_import_failed(&self) {
+        self.0.import_failed.store(true, Ordering::Relaxed);
+    }
+
+    /// Borrows the underlying DMA-BUF file descriptor.
+    pub fn as_fd(&self) -> BorrowedFd<'_> {
+        self.0.fd.as_fd()
+    }
+
+    /// Width of the surface in pixels.
+    pub fn width(&self) -> u32 {
+        self.0.plane.width
+    }
+
+    /// Height of the surface in pixels.
+    pub fn height(&self) -> u32 {
+        self.0.plane.height
+    }
+
+    /// Pixel format of the DMA-BUF.
+    pub fn format(&self) -> DmaBufPixelFormat {
+        self.0.plane.format
+    }
+
+    /// DRM format modifier of the DMA-BUF.
+    pub fn drm_modifier(&self) -> u64 {
+        self.0.plane.drm_modifier
+    }
+
+    /// Row stride in bytes.
+    pub fn stride(&self) -> u64 {
+        self.0.plane.stride
+    }
+
+    /// Byte offset of the plane within the DMA-BUF.
+    pub fn offset(&self) -> u64 {
+        self.0.plane.offset
+    }
+}
+
 #[derive(Clone, Debug)]
 #[allow(missing_docs)]
 pub struct PaintSurface {
@@ -1275,6 +1443,8 @@ pub struct PaintSurface {
     pub content_mask: ContentMask<ScaledPixels>,
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     pub image_buffer: objc2_core_foundation::CFRetained<objc2_core_video::CVPixelBuffer>,
+    #[cfg(target_os = "linux")]
+    pub dmabuf: DmaBufSurface,
 }
 
 impl From<PaintSurface> for Primitive {

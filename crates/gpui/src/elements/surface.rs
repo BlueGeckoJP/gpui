@@ -1,3 +1,5 @@
+#[cfg(target_os = "linux")]
+use crate::DmaBufSurface;
 use crate::{
     App, Bounds, Element, ElementId, GlobalElementId, InspectorElementId, LayoutId, ObjectFit,
     Pixels, Style, StyleRefinement, Styled, Window,
@@ -14,12 +16,22 @@ pub enum SurfaceSource {
     /// A CoreVideo image buffer
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     Surface(CFRetained<CVPixelBuffer>),
+    /// A Linux DMA-BUF surface
+    #[cfg(target_os = "linux")]
+    DmaBuf(DmaBufSurface),
 }
 
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 impl From<CFRetained<CVPixelBuffer>> for SurfaceSource {
     fn from(value: CFRetained<CVPixelBuffer>) -> Self {
         SurfaceSource::Surface(value)
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl From<DmaBufSurface> for SurfaceSource {
+    fn from(value: DmaBufSurface) -> Self {
+        SurfaceSource::DmaBuf(value)
     }
 }
 
@@ -31,7 +43,7 @@ pub struct Surface {
 }
 
 /// Create a new surface element.
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "linux"))]
 pub fn surface(source: impl Into<SurfaceSource>) -> Surface {
     Surface {
         source: source.into(),
@@ -89,14 +101,14 @@ impl Element for Surface {
         _global_id: Option<&GlobalElementId>,
         _inspector_id: Option<&InspectorElementId>,
         #[cfg_attr(
-            not(any(target_os = "macos", target_os = "ios")),
+            not(any(target_os = "macos", target_os = "ios", target_os = "linux")),
             allow(unused_variables)
         )]
         bounds: Bounds<Pixels>,
         _: &mut Self::RequestLayoutState,
         _: &mut Self::PrepaintState,
         #[cfg_attr(
-            not(any(target_os = "macos", target_os = "ios")),
+            not(any(target_os = "macos", target_os = "ios", target_os = "linux")),
             allow(unused_variables)
         )]
         window: &mut Window,
@@ -111,6 +123,15 @@ impl Element for Surface {
                 );
                 let new_bounds = self.object_fit.get_bounds(bounds, size);
                 // TODO: Add support for corner_radii
+                window.paint_surface(new_bounds, surface.clone());
+            }
+            #[cfg(target_os = "linux")]
+            SurfaceSource::DmaBuf(surface) => {
+                let size = crate::size(
+                    crate::DevicePixels(surface.width() as i32),
+                    crate::DevicePixels(surface.height() as i32),
+                );
+                let new_bounds = self.object_fit.get_bounds(bounds, size);
                 window.paint_surface(new_bounds, surface.clone());
             }
             #[allow(unreachable_patterns)]
